@@ -34,7 +34,7 @@
       const s = JSON.parse(localStorage.getItem(KEY));
       if (s && s.days) return { ...DEFAULT, needsSetup: false, ...s, profile: { ...DEFAULT.profile, ...s.profile }, overrides: { ...DEFAULT.overrides, ...s.overrides }, settings: { ...DEFAULT.settings, ...s.settings } };
     } catch (e) { /* fall through */ }
-    const fresh = structuredClone(DEFAULT);
+    const fresh = JSON.parse(JSON.stringify(DEFAULT));
     return fresh;
   }
   function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
@@ -64,7 +64,7 @@
 
   // ---------- Voice ----------
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let rec = null, listening = false, finalText = "";
+  let rec = null, listening = false, finalText = "", heardText = "", silenceTimer = null, gotResult = false;
   function speak(text) {
     if (!state.settings.speak || !window.speechSynthesis) return;
     speechSynthesis.cancel();
@@ -87,25 +87,39 @@
     rec.interimResults = true;
     rec.continuous = false;
     rec.maxAlternatives = 1;
-    finalText = "";
+    finalText = ""; heardText = ""; gotResult = false;
+    // iPhone Safari often never marks results final, so rebuild the full transcript
+    // from every result each time and use it when listening ends.
     rec.onresult = (e) => {
-      let interim = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        if (e.results[i].isFinal) finalText += e.results[i][0].transcript + " ";
-        else interim += e.results[i][0].transcript;
+      gotResult = true;
+      let fin = "", all = "";
+      for (let i = 0; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        all += t + " ";
+        if (e.results[i].isFinal) fin += t + " ";
       }
-      showLive((finalText + interim).trim() || "Listening…", !finalText);
+      finalText = fin; heardText = all.trim();
+      showLive(heardText || "Listening…", !fin);
+      // Some browsers keep listening after you stop talking: end it after 1.8 s of silence.
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => { try { rec.stop(); } catch (_) {} }, 1800);
     };
     rec.onerror = (e) => {
-      const msg = e.error === "not-allowed" || e.error === "service-not-allowed"
+      const msg = e.error === "service-not-allowed"
+        ? "Voice isn't available in this mode on your phone. Tap the text box and use your keyboard's mic instead."
+        : e.error === "not-allowed"
         ? "Microphone blocked. Allow mic access for this site in your browser settings, or type instead."
         : e.error === "no-speech" ? "Didn't hear anything. Tap the mic and try again." : "Voice error: " + e.error;
+      voiceFailed = true;
       showLive(msg, false);
     };
+    let voiceFailed = false;
     rec.onend = () => {
+      clearTimeout(silenceTimer);
       setListening(false);
-      const t = finalText.trim();
+      const t = (finalText.trim() || heardText).trim();
       if (t) { hideLive(); handleInput(t, true); }
+      else if (!voiceFailed) showLive(gotResult ? "Didn't catch that. Tap the mic and try again." : "Didn't hear anything. Tap the mic and try again, or type below.", false);
     };
     try { rec.start(); setListening(true); showLive("Listening… say what you ate, your weight or steps", true); }
     catch (e) { showLive("Couldn't start the mic: " + e.message, false); }
@@ -599,7 +613,10 @@
   }
 
   // ---------- Wiring ----------
-  $("#mic").onclick = () => (listening ? rec && rec.stop() : startListening());
+  // Show unexpected errors on screen instead of failing silently.
+  window.addEventListener("error", (e) => toast("Something went wrong: " + (e.message || "unknown error")));
+  window.addEventListener("unhandledrejection", (e) => toast("Something went wrong: " + ((e.reason && e.reason.message) || e.reason)));
+  $("#mic").onclick = () => { if (listening) { try { rec && rec.stop(); } catch (_) { setListening(false); } } else startListening(); };
   $("#textForm").onsubmit = (e) => { e.preventDefault(); const v = $("#textInput").value.trim(); if (!v) return; $("#textInput").value = ""; $("#textInput").blur(); hideLive(); handleInput(v, false); };
   $("#prevDay").onclick = () => { viewDay = addDays(viewDay, -1); render(); };
   $("#nextDay").onclick = () => { if (viewDay < todayKey()) { viewDay = addDays(viewDay, 1); render(); } };
